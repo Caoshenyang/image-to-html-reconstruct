@@ -1,19 +1,58 @@
 # image-to-html-reconstruct
 
-这份 README 说明当前执行流程。它是给人看的；skill 本体保持精简，只在需要时读取短 reference。
+一个用于把 UI 截图、设计稿或生成图还原成静态 HTML/CSS 的 Codex skill。
 
-## 目标
+它不是“一次性把图片丢给模型生成网页”的提示词，而是一套分阶段的还原流程：先锁布局，再分类元素，再为每类元素选择合适的还原方式，最后用浏览器截图和视觉对比持续修正。
 
-把 UI 截图或设计图转换成可运行的 HTML/CSS，并保留可度量的视觉对比结果。流程是分阶段的，不是一口气生成完。
+## 适用场景
 
-## 环境前置
+- 把 UI 截图还原成可运行的 HTML/CSS。
+- 把登录页、后台页、落地页、仪表盘等设计图复刻成静态页面。
+- 对生成图或设计稿做结构化还原，并保留可验证的对比结果。
+- 需要区分“布局问题、字体问题、素材问题、透明背景问题、工具能力问题”的高还原度任务。
 
-这个 skill 假设机器已经具备必需环境。还原前先运行检查：
+## 当前核心思路
 
-```powershell
-cd D:\A\image-to-html-reconstruct
-& .\scripts\check_environment.ps1
+这个 skill 的重点是把还原过程拆开，避免所有问题混在一起：
+
+1. **环境先行**：Python、Pillow、PyYAML、Node、Playwright 缺失时直接停止，不继续兜底。
+2. **先锁布局**：先把视口、分割点、盒子、卡片、表单、文字和控件位置做稳。
+3. **再分素材**：每个元素明确是 HTML/CSS、SVG、生成位图、后处理位图，还是工具能力阻塞。
+4. **禁止伪成品**：截图裁剪只能做参考，不能直接冒充最终 icon 或复杂素材。
+5. **复杂素材用合适介质**：3D、玻璃、霓虹、写实 hero 图优先走 PNG/WebP 图生图，不强行手写 SVG。
+6. **持续验证**：必须保留浏览器截图、diff、heatmap、metrics 和区域 clips。
+
+## 仓库结构
+
+```text
+.
+├── SKILL.md
+├── README.md
+├── requirements.txt
+├── agents/
+│   └── openai.yaml
+├── assets/
+│   └── static-html-template/
+├── references/
+│   ├── asset-generation-prompts.md
+│   ├── asset-medium-strategy.md
+│   ├── element-classification-workflow.md
+│   ├── layout-lock-pass.md
+│   └── region-quality-gates.md
+└── scripts/
+    ├── check_asset_manifest.py
+    ├── check_environment.ps1
+    ├── compare_mockup.py
+    ├── crop_regions.py
+    ├── prepare_image_asset.py
+    └── verify_html_mockup.ps1
 ```
+
+根目录就是 skill 本体，没有再包一层同名目录。
+
+## 环境要求
+
+环境是硬前置。缺环境时不要继续执行还原任务。
 
 必需环境：
 
@@ -21,101 +60,147 @@ cd D:\A\image-to-html-reconstruct
 - pip
 - Pillow
 - PyYAML
+- Node.js / npm
 - 全局 Playwright
-- Playwright Chromium 浏览器
+- Playwright Chromium 浏览器，或系统 Edge/Chrome
 
-如果检查失败，先停止。修好环境后，再重新运行检查。
-
-常见手动安装命令：
+安装 Python 依赖：
 
 ```powershell
-python -m pip install -r D:\A\image-to-html-reconstruct\requirements.txt
+python -m pip install -r requirements.txt
+```
+
+安装 Playwright：
+
+```powershell
 npm install -g playwright
 playwright install chromium
 ```
 
-如果在 Windows 上校验中文 skill，请使用 UTF-8 模式：
+检查环境：
 
 ```powershell
-$env:PYTHONUTF8 = "1"
-python C:\Users\Administrator\.codex\skills\.system\skill-creator\scripts\quick_validate.py D:\A\image-to-html-reconstruct
+.\scripts\check_environment.ps1
 ```
 
-## 核心原则
+如果检查失败，先修环境，再重新运行检查。
 
-先稳定结构，再为每类元素选择正确还原方式，最后抠细节。复杂素材不能反过来破坏布局、字体和控件。
+## 如何安装为 Codex skill
 
-## 执行流程
+把本仓库放到 Codex skills 目录中，例如：
 
-### 1. 观察源图
+```text
+C:\Users\Administrator\.agents\skills\image-to-html-reconstruct
+```
 
-记录源图尺寸、目标视口、主要分割点、视觉层级、字体、颜色和难点素材。
+或者放到你的 `$CODEX_HOME/skills` 下。目录中必须能直接看到 `SKILL.md`，不要再多套一层同名文件夹。
+
+## 基本使用方式
+
+在 Codex 中提出类似请求：
+
+```text
+使用 image-to-html-reconstruct，把这张设计图完整还原为 HTML，并跑完整验证。
+```
+
+skill 会要求按阶段输出：
+
+- `element-plan.json`
+- `regions.json`
+- `asset-manifest.json`
+- `index.html`
+- `styles.css`
+- `reconstruction-notes.md`
+- `verify/` 对比结果
+
+## 标准执行流程
+
+### 1. 检查环境
+
+运行：
+
+```powershell
+.\scripts\check_environment.ps1
+```
+
+环境失败就停止。不要让环境问题混进还原质量问题里。
 
 ### 2. 元素分类
 
-创建 `element-plan.json`。每个重要元素建议包含：
+先创建 `element-plan.json`，为主要元素指定类型和还原方式。
 
-- `id`
-- `type`
-- `sourceRegion`
-- `restoreAs`
-- 可选 `medium`
-- `fidelityRisk`
-- `notes`
+常见类型：
 
-常用类型：`layout`、`text`、`control`、`control-group`、`ui-icon`、`decorative-icon`、`logo`、`background`、`texture`、`complex-asset`、`hybrid`。
+```text
+layout
+text
+control
+control-group
+ui-icon
+decorative-icon
+logo
+background
+texture
+complex-asset
+hybrid
+```
 
-常用还原方式：`html-css`、`inline-svg`、`css-background`、`generated-raster`、`postprocessed-raster`、`approved-raw`、`blocked-native-alpha`、`accepted-approximation`。
+常见还原方式：
+
+```text
+html-css
+inline-svg
+css-background
+generated-raster
+postprocessed-raster
+approved-raw
+blocked-native-alpha
+accepted-approximation
+```
 
 ### 3. 测量区域
 
-创建 `regions.json`，用 `[x, y, width, height]` 记录整页、主要面板、表单/卡片、重复组、hero/素材、页脚/底部区域和问题区域。
+创建 `regions.json`，记录整页、左右面板、登录卡片、hero 区域、功能卡片、底部流程条等关键区域。
+
+区域格式：
+
+```json
+{
+  "login-card": [1046, 94, 501, 658]
+}
+```
 
 ### 4. 锁定布局
 
-构建第一版可运行 HTML/CSS：
+先做真实 HTML/CSS：
 
-- 文字是真实 HTML
-- 按钮、输入框、复选框、链接是真实控件
-- 布局容器是真实结构
-- 普通 UI 图标使用 SVG 或图标库
-- 未完成的复杂素材使用测量过的占位框
+- 文字是真实 HTML。
+- 输入框、按钮、复选框是真实控件。
+- 卡片、面板、间距、圆角、阴影先对齐。
+- 复杂 hero 或写实素材先用占位框，不要让它影响整体布局。
 
-占位素材还没完成时，不要追整页 MAE。
+布局未稳定前，不追求整页 MAE。
 
-### 5. 创建素材清单
+### 5. 选择素材介质
 
-创建 `asset-manifest.json`。截图裁剪只能放在 `assets/reference/` 作为参考。最终可用素材放在 `assets/generated/` 或内联 SVG。
+按元素选择最合适的介质：
 
-常用状态：
+| 元素 | 推荐方式 |
+| --- | --- |
+| 普通文字、按钮、输入框、卡片 | HTML/CSS |
+| 标准 UI icon | SVG 或图标库 |
+| 简单几何 Logo | SVG |
+| 玻璃、3D、霓虹、写实 hero | PNG/WebP 图生图 |
+| 密集纹理、科技波纹、复杂背景 | PNG/WebP 或简单 CSS/SVG |
 
-- `needs-remake`
-- `generated`
-- `cleaned`
-- `vectorized`
-- `approved-raw`
-- `requires-native-alpha`
-- `blocked-by-tooling`
-- `accepted-approximation`
+截图裁剪默认只能放在 `assets/reference/`，不能直接进入最终 HTML/CSS。除非明确标记为 `approved-raw`。
 
-### 6. 选择还原介质
+### 6. 浏览器验证
 
-按元素选择介质：
-
-- HTML/CSS：文字、布局、控件、卡片、简单背景
-- 内联 SVG / 图标库：标准 UI 图标
-- SVG：简单扁平装饰符号或几何 Logo
-- PNG/WebP 图生图：3D、玻璃、发光、写实、密集纹理
-- 需要原生透明：玻璃、霓虹、细线素材，且绿幕清理会损伤关键细节时
-
-不要把截图 icon 当最终图标。不要强行用 SVG 手绘复杂 3D / 玻璃 hero，除非源图本身就是扁平矢量。
-
-### 7. 验证
-
-运行 Playwright 截图和区域对比：
+使用脚本截图并对比：
 
 ```powershell
-& D:\A\image-to-html-reconstruct\scripts\verify_html_mockup.ps1 `
+.\scripts\verify_html_mockup.ps1 `
   -Html output\index.html `
   -Reference source.png `
   -OutDir output\verify `
@@ -124,36 +209,42 @@ python C:\Users\Administrator\.codex\skills\.system\skill-creator\scripts\quick_
   -Clip @("login-card:1046,94,501,658")
 ```
 
-保留浏览器截图、diff、heatmap 和 metrics JSON。
+输出包括：
 
-### 8. 精修
+- `browser.png`
+- `diff.png`
+- `heatmap.png`
+- `metrics.json`
+- 各区域 diff / heatmap
 
-一次只处理一个主要原因：
+### 7. 局部精修
+
+一次只解决一个主要问题：
 
 1. 几何位置
-2. 元素分类或介质选择
-3. 字体
+2. 元素分类
+3. 字体和换行
 4. 颜色、阴影、边框
-5. 素材生成或清理
-6. 透明/背景质量
+5. 素材生成质量
+6. 透明背景或绿幕清理
 
-布局冻结后，除非视口、分割点或全局缩放确实错了，否则不要做全局 CSS 改动。
+布局冻结后，除非全局比例确实错了，否则不要为了一个局部素材去大改全局 CSS。
 
-### 9. 交付
+## 输出目录约定
 
-期望输出：
+建议每次还原任务输出到独立目录：
 
 ```text
 output/
   index.html
   styles.css
-  assets/
-    reference/
-    generated/
   element-plan.json
   regions.json
   asset-manifest.json
   reconstruction-notes.md
+  assets/
+    reference/
+    generated/
   verify/
     browser.png
     diff.png
@@ -161,17 +252,45 @@ output/
     metrics.json
 ```
 
-最终报告要说明：哪些已完成、哪些只是近似、哪些被工具能力阻塞，以及哪些验证产物能证明当前状态。
+## 质量判断
 
-## EZ Admin Gin 测试得到的经验
+不要只看整页 diff。必须结合区域对比和人工观察。
 
-目前验证出来的方向是：
+优先级：
 
-1. 先锁布局；
-2. 文字和控件保留为 HTML；
-3. 普通 UI 图标用 SVG；
-4. 复杂 hero 视觉优先用 PNG/WebP 图生图；
-5. 不把弱 SVG、受损绿幕结果或原始裁剪当最终成品；
-6. 保留对比产物，让下一轮清楚知道变化在哪里。
+1. 视口尺寸和页面分割点
+2. 主要盒子、表单、卡片位置
+3. 真实文字和控件，不重叠不裁切
+4. 字体、颜色、阴影、圆角
+5. 素材质量和透明处理
+6. 整页视觉一致性
 
-hero cube 测试说明：PNG/WebP 生成的材质还原明显好于 SVG，但绿幕清理可能损伤细霓虹线。这类问题应该记录为透明/工具能力问题，而不是通过扭曲 HTML 布局来掩盖。
+复杂素材没有最终解决时，要明确记录为：
+
+```text
+needs-remake
+requires-native-alpha
+blocked-by-tooling
+accepted-approximation
+```
+
+## 从前几轮验证中得到的经验
+
+目前验证下来，方向是有效的：
+
+- 先锁布局能显著减少反复。
+- 普通 UI 元素必须回到 HTML/CSS 或 SVG。
+- 复杂 hero 图不要强行 SVG 手绘，PNG/WebP 图生图更接近材质和光影。
+- 绿幕抠图会误伤细霓虹线、玻璃边缘和柔光，这类问题应标记为透明能力问题，而不是用 HTML 碎片硬补。
+- 每轮都保留验证产物，才能判断变化来自布局、素材还是样式。
+
+## 不提交的内容
+
+本地验证目录不属于仓库内容：
+
+```text
+validation/
+pw-global-test/
+```
+
+它们已写入 `.gitignore`。这个仓库只维护 skill 本体、脚本、参考文档和模板。
